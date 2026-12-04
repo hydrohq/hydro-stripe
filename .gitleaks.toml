@@ -1,0 +1,10 @@
+title = "hydro-stripe"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "unit test fixture secrets"
+paths = [
+  '''(^|/)stripe/[^/]*_test\.go$''',
+]

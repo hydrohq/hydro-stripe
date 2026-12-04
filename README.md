@@ -6,6 +6,8 @@ Official open-source **Stripe** payment gateway overlay for [HydroGo](https://gi
 
 ## Quick Start
 
+> **Requirements:** HydroGo `>= v0.7.5` (or `main`) and Go `1.27+` (or `GOTOOLCHAIN=auto`).
+
 1. **Apply onto a HydroGo checkout and build:**
 
 ```bash
