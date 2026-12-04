@@ -1,0 +1,36 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request: { branches: [main] }
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: stripe-ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  stripe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: stripe }
+      - uses: actions/checkout@v4
+        with: { repository: hydrohq/hydrogo, path: core }
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - name: Formatting
+        run: test -z "$(gofmt -l stripe/stripe stripe/wiring)"
+      - name: Apply hydro-stripe overlay
+        run: bash stripe/apply.sh "$GITHUB_WORKSPACE/core"
+      - name: Vet
+        working-directory: core
+        run: go vet -tags hydrostripe ./modules/payments/stripe/... ./cmd/hydro/...
+      - name: Test
+        working-directory: core
+        run: go test -tags hydrostripe ./modules/payments/stripe/... ./cmd/hydro/...
+      - name: Build
+        working-directory: core
+        run: go build -tags hydrostripe -o /dev/null ./cmd/hydro
