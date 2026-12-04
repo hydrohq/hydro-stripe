@@ -13,12 +13,14 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/hydrohq/hydrogo/internal/config"
 	"github.com/hydrohq/hydrogo/internal/notify"
 	"github.com/hydrohq/hydrogo/modules/commerce"
+	commercetransport "github.com/hydrohq/hydrogo/modules/commerce/transport"
 )
 
 type fakeConfirmer struct {
@@ -63,18 +65,32 @@ func (f *fakeConfirmer) Order(_ context.Context, orderID string) (commerce.Order
 	return o, nil
 }
 
+func (f *fakeConfirmer) OrderWithItems(ctx context.Context, orderID string) (commerce.Order, []commerce.OrderItem, error) {
+	o, err := f.Order(ctx, orderID)
+	return o, nil, err
+}
+
 func (f *fakeConfirmer) RecordRefundRequired(_ context.Context, item commerce.RefundRequired) error {
 	f.refundRequired = append(f.refundRequired, item)
 	return nil
 }
 
 type fakeNotifier struct {
+	mu       sync.Mutex
 	messages []notify.Message
 }
 
 func (f *fakeNotifier) Send(_ context.Context, msg notify.Message) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.messages = append(f.messages, msg)
 	return nil
+}
+
+func (f *fakeNotifier) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.messages)
 }
 
 func signStripePayload(ts int64, payload []byte, secret string) string {
@@ -184,8 +200,16 @@ func TestStartPaymentAndProratedLineItems(t *testing.T) {
 	if receivedAuth != "Bearer sk_test_123" {
 		t.Fatalf("Authorization = %q, want Bearer sk_test_123", receivedAuth)
 	}
-	if receivedIdem != "hydro-cs-ord_99" {
-		t.Fatalf("Idempotency-Key = %q, want hydro-cs-ord_99", receivedIdem)
+	if !strings.HasPrefix(receivedIdem, "hydro-cs-ord_99-") || len(receivedIdem) <= len("hydro-cs-ord_99-") {
+		t.Fatalf("Idempotency-Key = %q, want hydro-cs-ord_99-<random>", receivedIdem)
+	}
+	// A retry attempt on the same order must use a fresh Idempotency-Key.
+	firstKey := receivedIdem
+	if _, err := p.StartPayment(context.Background(), order, items); err != nil {
+		t.Fatalf("retry StartPayment failed: %v", err)
+	}
+	if receivedIdem == firstKey {
+		t.Fatalf("retry StartPayment reused Idempotency-Key %q", firstKey)
 	}
 	if got := receivedForm.Get("metadata[order_id]"); got != "ord_99" {
 		t.Fatalf("metadata[order_id] = %q, want ord_99", got)
@@ -316,8 +340,27 @@ func TestWebhookIdempotentAndCurrencyMismatchAlert(t *testing.T) {
 	if misRes.Code != http.StatusOK {
 		t.Fatalf("mismatch webhook status = %d, want 200", misRes.Code)
 	}
-	if len(svc.refundRequired) != 1 || len(notifier.messages) != 1 {
-		t.Fatalf("expected refund_required and operator alert, got refunds=%d alerts=%d", len(svc.refundRequired), len(notifier.messages))
+	commercetransport.WaitNotifications()
+	// 1st message was "New order (paid)" from res1; 2nd is the currency mismatch alert.
+	if len(svc.refundRequired) != 1 || notifier.count() != 2 {
+		t.Fatalf("expected refund_required and operator alert, got refunds=%d alerts=%d", len(svc.refundRequired), notifier.count())
+	}
+
+	// Late payment error must return HTTP 200 (terminal) while logging refund_required + operator alert.
+	svc.confirmErr = commerce.ErrLatePayment
+	lateRes := sendEvent(CheckoutSession{
+		ID:            "cs_late",
+		PaymentStatus: "paid",
+		PaymentIntent: "pi_late",
+		AmountTotal:   2500,
+		Currency:      "usd",
+		Metadata:      map[string]string{"order_id": "ord_1"},
+	})
+	if lateRes.Code != http.StatusOK {
+		t.Fatalf("late payment webhook status = %d, want 200", lateRes.Code)
+	}
+	if len(svc.refundRequired) != 2 || notifier.count() != 3 {
+		t.Fatalf("expected late payment refund_required + alert, got refunds=%d alerts=%d", len(svc.refundRequired), notifier.count())
 	}
 }
 

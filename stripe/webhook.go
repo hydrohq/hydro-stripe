@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hydrohq/hydrogo/internal/database"
 	"github.com/hydrohq/hydrogo/internal/notify"
 	"github.com/hydrohq/hydrogo/internal/requestmeta"
 	"github.com/hydrohq/hydrogo/internal/security"
@@ -35,6 +36,7 @@ var defaultLimiter = security.NewAttemptLimiter(10000, 600, time.Minute)
 type Confirmer interface {
 	ConfirmPayment(ctx context.Context, payment commerce.Payment) (bool, error)
 	Order(ctx context.Context, orderID string) (commerce.Order, error)
+	OrderWithItems(ctx context.Context, orderID string) (commerce.Order, []commerce.OrderItem, error)
 	RecordRefundRequired(ctx context.Context, item commerce.RefundRequired) error
 }
 
@@ -227,19 +229,34 @@ func (h Handler) settleSession(ctx context.Context, session CheckoutSession) err
 		ProviderPaymentID: providerPaymentID,
 		AmountCents:       session.AmountTotal,
 	})
-	if err != nil {
+	switch {
+	case err == nil:
+		if applied {
+			commercetransport.NotifyOrderPaidAsync(ctx, h.Notifier, h.Service, orderID, "stripe", h.Logger)
+			if h.Logger != nil {
+				h.Logger.InfoContext(ctx, "stripe payment confirmed",
+					"order_id", orderID,
+					"session_id", session.ID,
+					"payment_intent", providerPaymentID,
+					"amount_cents", session.AmountTotal,
+				)
+			}
+		}
+		return nil
+	case database.IsUniqueViolation(err):
+		return nil
+	case errors.Is(err, commerce.ErrLatePayment), errors.Is(err, commerce.ErrPaymentAmountMismatch), errors.Is(err, commerce.ErrOrderNotFound):
+		// Money arrived for an expired/mismatched/missing order; record for refund + alert operator,
+		// and return nil (200 OK) so Stripe stops retrying a permanent condition.
 		h.flagAnomaly(ctx, orderID, session, err.Error())
+		return nil
+	default:
+		// Transient database or infrastructure error: return error so webhook HTTP 500 triggers Stripe retry.
+		if h.Logger != nil {
+			h.Logger.WarnContext(ctx, "stripe settlement transient error", "order_id", orderID, "error", err)
+		}
 		return err
 	}
-	if applied && h.Logger != nil {
-		h.Logger.InfoContext(ctx, "stripe payment confirmed",
-			"order_id", orderID,
-			"session_id", session.ID,
-			"payment_intent", providerPaymentID,
-			"amount_cents", session.AmountTotal,
-		)
-	}
-	return nil
 }
 
 func (h Handler) flagAnomaly(ctx context.Context, orderID string, session CheckoutSession, reason string) {

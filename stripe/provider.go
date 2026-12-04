@@ -2,6 +2,8 @@ package stripe
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -15,6 +17,11 @@ type Provider struct {
 	Config Config
 	Client *Client
 	Now    func() time.Time
+}
+
+// Names advertises "stripe" so GET /api/v1/commerce/checkout-config lists it.
+func (p Provider) Names() []string {
+	return []string{"stripe"}
 }
 
 func (p Provider) client() *Client {
@@ -64,8 +71,11 @@ func (p Provider) StartPayment(ctx context.Context, order commerce.Order, items 
 		LineItems:         lineItems,
 	}
 
-	// Checkout Session creation is scoped per-order (idempotent against accidental double-clicks).
-	idempotencyKey := "hydro-cs-" + order.ID
+	// Checkout Session creation uses a per-attempt idempotency key so shoppers
+	// retrying via POST /api/v1/commerce/orders/{id}/payment after canceling or
+	// letting a session expire do not hit Stripe's parameter-mismatch check as
+	// expires_at advances.
+	idempotencyKey := "hydro-cs-" + order.ID + "-" + randomHex(8)
 	session, err := p.client().CreateCheckoutSession(ctx, params, idempotencyKey)
 	if err != nil {
 		return commerce.PaymentStart{}, err
@@ -250,4 +260,12 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
 }

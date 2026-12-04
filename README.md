@@ -54,6 +54,34 @@ stripe listen --forward-to http://127.0.0.1:8080/api/v1/payments/stripe/webhook
 
 ---
 
+## Verify It Works (Testing & Production Checklist)
+
+1. **Automated Unit + Full SQLite End-to-End Suite:**
+
+```bash
+bash hydro-stripe/apply.sh ./hydrogo
+cd ./hydrogo
+go test -v -tags hydrostripe ./modules/payments/stripe/... ./cmd/hydro/...
+```
+
+The included `TestStripeFullStackSQLiteLifecycle` runs an end-to-end SQLite checkout → payment retry → HMAC-SHA256 webhook → idempotency → admin refund → lost-webhook `CheckPending` recovery suite.
+
+2. **Check Active Payment Methods Route:**
+
+```bash
+curl -s http://127.0.0.1:8080/api/v1/commerce/checkout-config
+# payment_methods must include "stripe"
+```
+
+3. **Production Health & Reconciliation Checks:**
+
+```bash
+hydro doctor --config config.yaml
+hydro commerce reconcile --hold 30m --stale-after 15m --limit 100 --json
+```
+
+---
+
 ## Architecture Highlights
 
 - **Zero external dependencies:** Direct Stripe REST API v1 client over `net/http` with strict 1 MiB response limits and 15s timeouts.
