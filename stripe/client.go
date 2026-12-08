@@ -114,6 +114,38 @@ type RefundResult struct {
 	PaymentIntent string `json:"payment_intent"`
 }
 
+// CreateSubscriptionCheckoutParams configures a recurring subscription Checkout Session.
+type CreateSubscriptionCheckoutParams struct {
+	PriceID           string
+	Quantity          int
+	CustomerEmail     string
+	CustomerID        string
+	ClientReferenceID string
+	SuccessURL        string
+	CancelURL         string
+	TrialPeriodDays   int
+	Metadata          map[string]string
+}
+
+// BillingPortalSession represents a Stripe Customer Billing Portal session.
+type BillingPortalSession struct {
+	ID         string `json:"id"`
+	URL        string `json:"url"`
+	Customer   string `json:"customer"`
+	ReturnURL  string `json:"return_url"`
+	Created    int64  `json:"created"`
+}
+
+// Subscription represents a Stripe Subscription resource.
+type Subscription struct {
+	ID                string            `json:"id"`
+	Customer          string            `json:"customer"`
+	Status            string            `json:"status"`
+	CurrentPeriodEnd  int64             `json:"current_period_end"`
+	CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
+	Metadata          map[string]string `json:"metadata"`
+}
+
 // CreateCheckoutSession creates a Checkout Session on Stripe with idempotency protection.
 func (c *Client) CreateCheckoutSession(ctx context.Context, params CreateCheckoutSessionParams, idempotencyKey string) (CheckoutSession, error) {
 	form := url.Values{}
@@ -169,6 +201,86 @@ func (c *Client) CreateRefund(ctx context.Context, paymentIntentID string, amoun
 	var out RefundResult
 	if err := c.doForm(ctx, http.MethodPost, "/v1/refunds", form, idempotencyKey, &out); err != nil {
 		return RefundResult{}, err
+	}
+	return out, nil
+}
+
+// CreateSubscriptionCheckoutSession creates a hosted Stripe Checkout Session in subscription mode.
+func (c *Client) CreateSubscriptionCheckoutSession(ctx context.Context, params CreateSubscriptionCheckoutParams, idempotencyKey string) (CheckoutSession, error) {
+	qty := params.Quantity
+	if qty <= 0 {
+		qty = 1
+	}
+	form := url.Values{}
+	form.Set("mode", "subscription")
+	form.Set("success_url", params.SuccessURL)
+	form.Set("cancel_url", params.CancelURL)
+	form.Set("line_items[0][price]", strings.TrimSpace(params.PriceID))
+	form.Set("line_items[0][quantity]", strconv.Itoa(qty))
+	if params.CustomerID != "" {
+		form.Set("customer", strings.TrimSpace(params.CustomerID))
+	} else if params.CustomerEmail != "" {
+		form.Set("customer_email", strings.TrimSpace(params.CustomerEmail))
+	}
+	if params.ClientReferenceID != "" {
+		form.Set("client_reference_id", strings.TrimSpace(params.ClientReferenceID))
+	}
+	if params.TrialPeriodDays > 0 {
+		form.Set("subscription_data[trial_period_days]", strconv.Itoa(params.TrialPeriodDays))
+	}
+	for k, v := range params.Metadata {
+		k = strings.TrimSpace(k)
+		if k != "" {
+			form.Set("metadata["+k+"]", v)
+			form.Set("subscription_data[metadata]["+k+"]", v)
+		}
+	}
+
+	var out CheckoutSession
+	if err := c.doForm(ctx, http.MethodPost, "/v1/checkout/sessions", form, idempotencyKey, &out); err != nil {
+		return CheckoutSession{}, err
+	}
+	return out, nil
+}
+
+// CreateBillingPortalSession creates a self-serve Stripe Customer Portal session URL.
+func (c *Client) CreateBillingPortalSession(ctx context.Context, customerID, returnURL string) (BillingPortalSession, error) {
+	form := url.Values{}
+	form.Set("customer", strings.TrimSpace(customerID))
+	if strings.TrimSpace(returnURL) != "" {
+		form.Set("return_url", strings.TrimSpace(returnURL))
+	}
+	var out BillingPortalSession
+	if err := c.doForm(ctx, http.MethodPost, "/v1/billing_portal/sessions", form, "", &out); err != nil {
+		return BillingPortalSession{}, err
+	}
+	return out, nil
+}
+
+// GetSubscription retrieves the current state of a Stripe Subscription.
+func (c *Client) GetSubscription(ctx context.Context, subscriptionID string) (Subscription, error) {
+	path := "/v1/subscriptions/" + url.PathEscape(strings.TrimSpace(subscriptionID))
+	var out Subscription
+	if err := c.doForm(ctx, http.MethodGet, path, nil, "", &out); err != nil {
+		return Subscription{}, err
+	}
+	return out, nil
+}
+
+// CancelSubscription cancels a subscription immediately or at the end of the current period.
+func (c *Client) CancelSubscription(ctx context.Context, subscriptionID string, atPeriodEnd bool) (Subscription, error) {
+	path := "/v1/subscriptions/" + url.PathEscape(strings.TrimSpace(subscriptionID))
+	var out Subscription
+	if atPeriodEnd {
+		form := url.Values{}
+		form.Set("cancel_at_period_end", "true")
+		if err := c.doForm(ctx, http.MethodPost, path, form, "", &out); err != nil {
+			return Subscription{}, err
+		}
+		return out, nil
+	}
+	if err := c.doForm(ctx, http.MethodDelete, path, nil, "", &out); err != nil {
+		return Subscription{}, err
 	}
 	return out, nil
 }

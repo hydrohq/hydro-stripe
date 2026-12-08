@@ -47,6 +47,13 @@ Supported environment variables:
   - `checkout.session.async_payment_succeeded`
   - `checkout.session.async_payment_failed`
   - `checkout.session.expired`
+  - `customer.subscription.created` / `updated` / `deleted` *(SaaS subscriptions)*
+  - `invoice.paid` / `invoice.payment_failed` *(recurring billing)*
+
+### SaaS Subscriptions & Customer Portal Endpoints
+
+- `POST /api/v1/payments/stripe/subscriptions/checkout` *(protected)* — creates a `mode=subscription` Checkout Session from `price_id`, optional `trial_period_days`, `customer_email` / `customer_id`.
+- `POST /api/v1/payments/stripe/billing-portal` *(protected)* — creates a self-serve Stripe Billing Portal URL from `customer_id`.
 
 Local testing with Stripe CLI:
 

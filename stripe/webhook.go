@@ -41,20 +41,23 @@ type Confirmer interface {
 }
 
 // Handler verifies Stripe webhook signatures, settles Checkout Sessions
-// idempotently, alerts operators on verification anomalies, and runs CheckPending
-// reconciliation for lost webhooks.
+// idempotently, exposes subscription/portal routes, alerts operators on
+// verification anomalies, and runs CheckPending reconciliation for lost webhooks.
 type Handler struct {
-	Service  Confirmer
-	Provider Provider
-	Logger   *slog.Logger
-	Notifier notify.Sender
-	Limiter  security.RateLimiter
+	Service             Confirmer
+	Provider            Provider
+	Logger              *slog.Logger
+	Notifier            notify.Sender
+	Limiter             security.RateLimiter
+	OnSubscriptionEvent SubscriptionEventHandler
 }
 
-// Routes returns the public Stripe webhook route.
+// Routes returns the public Stripe webhook route plus protected subscription and portal routes.
 func (h Handler) Routes() []commercetransport.Route {
 	return []commercetransport.Route{
 		{Pattern: "POST " + WebhookPath, Handler: http.HandlerFunc(h.webhook)},
+		{Pattern: "POST " + SubscriptionCheckoutPath, Protected: true, Handler: http.HandlerFunc(h.subscriptionCheckout)},
+		{Pattern: "POST " + BillingPortalPath, Protected: true, Handler: http.HandlerFunc(h.billingPortal)},
 	}
 }
 
@@ -193,6 +196,11 @@ func (h Handler) webhook(w http.ResponseWriter, r *http.Request) {
 		// Logged cleanly; HydroGo's reservation sweeper releases unpaid stock holds automatically.
 		if h.Logger != nil {
 			h.Logger.InfoContext(r.Context(), "stripe session expired or failed", "event_id", event.ID, "event_type", event.Type)
+		}
+	case "customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted", "invoice.paid", "invoice.payment_failed":
+		if err := h.handleSubscriptionWebhook(r.Context(), event); err != nil {
+			http.Error(w, "failed to process subscription event", http.StatusInternalServerError)
+			return
 		}
 	default:
 		// Ignore unrelated Stripe events cleanly with 200 OK so Stripe does not retry.
